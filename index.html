@@ -3,16 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>Clean Songs · Canciones limpias</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <main>
+<header>
 <h1>Clean Songs</h1>
 <p>Remove cuss words from songs in English and Spanish. <span lang="es">Quita las groserías de las canciones.</span><br>
 Your song stays on your device. Only the artist and title are sent out, to look up lyrics.</p>
+</header>
 
-<section>
+<section class="card">
   <label>1. Pick a song (MP3, WAV, M4A) <input type="file" id="file" accept="audio/*"></label>
   <label>Artist <input type="text" id="artist"></label>
   <label>Song title (used to look up the lyrics; leave empty to skip) <input type="text" id="title"></label>
@@ -32,16 +35,17 @@ Your song stays on your device. Only the artist and title are sent out, to look 
   <button type="button" id="go" disabled>2. Find the words</button>
 </section>
 
-<details>
+<details class="card">
   <summary>My word lists</summary>
   <label>Always censor (separate with commas) <textarea id="always"></textarea></label>
   <label>Never censor <textarea id="never"></textarea></label>
 </details>
 
+<progress id="findbar" max="1" aria-label="Finding the words" hidden></progress>
 <p id="status" role="status"></p>
 <audio id="original" controls></audio>
 
-<section id="review" hidden>
+<section id="review" class="card" hidden>
   <h2>3. Check the words</h2>
   <p><span class="key cut">Red</span> gets censored. <span class="key maybe">Yellow</span> might be bad. Click any word to switch it.</p>
   <div id="transcript"></div>
@@ -59,6 +63,8 @@ Your song stays on your device. Only the artist and title are sent out, to look 
     </select></label>
   <label>Extra time around each word (milliseconds) <input type="number" id="pad" value="80" min="0" max="500" step="10"></label>
   <button type="button" id="make">Make clean version</button>
+  <progress id="makebar" max="1" aria-label="Making the clean song" hidden></progress>
+  <p id="makestatus" role="status"></p>
   <audio id="clean" controls hidden></audio>
   <a id="download" hidden>Download clean song</a>
 </section>

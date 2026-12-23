@@ -11,7 +11,7 @@ browser and is never uploaded.
 2. Choose **uploading an existing file**, drag in all the files from this folder, and click **Commit changes**.
 3. Go to **Settings → Pages**. Under "Build and deployment" pick **Deploy from a branch**,
    choose **main** and **/ (root)**, then **Save**.
-4. After a minute or two your app is at `https://StrawTripod1360.github.io/clean-songs/`.
+4. After a minute or two your app is at `https://YOUR-USERNAME.github.io/clean-songs/`.
 
 ## Use it
 

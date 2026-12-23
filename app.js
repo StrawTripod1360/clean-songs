@@ -1,6 +1,5 @@
 import { classify, parseList } from './words.js';
-import { censor, mergeRanges } from './censor.js';
-import { encodeMp3 } from './mp3.js';
+import { mergeRanges } from './censor.js';
 import { guessSong, findLyrics, align } from './lyrics.js';
 
 const $ = id => document.getElementById(id);
@@ -17,9 +16,24 @@ for (const id of ['always', 'never']) {
 }
 
 const fmt = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
-const status = text => { $('status').textContent = text; };
+// Text plus a loading bar. A percentage in the text fills the bar; otherwise it just moves.
+function showProgress(bar, text, busy) {
+  const percent = text.match(/(\d+)%/);
+  bar.hidden = !busy;
+  if (percent) bar.value = Number(percent[1]) / 100;
+  else bar.removeAttribute('value');
+}
+const status = (text, busy = false) => {
+  $('status').textContent = text;
+  showProgress($('findbar'), text, busy);
+};
+const makeStatus = (text, busy = false) => {
+  $('makestatus').textContent = text;
+  showProgress($('makebar'), text, busy);
+};
 
 $('file').addEventListener('change', () => {
+  stopMaking(); makeStatus('');
   audio = null; music = null; words = []; manual = []; from = null;
   const guess = guessSong($('file').files[0]?.name || '');
   $('artist').value = guess.artist; $('title').value = guess.title;
@@ -55,7 +69,7 @@ function splitMusic(channels) {
     const done = (fn, value) => { splitter.terminate(); fn(value); };
     splitter.onerror = () => done(reject, new Error('could not start'));
     splitter.onmessage = ({ data }) => {
-      if (data.type === 'status') status(data.text);
+      if (data.type === 'status') status(data.text, true);
       else if (data.type === 'error') done(reject, new Error(data.text));
       else done(resolve, data.music);
     };
@@ -78,7 +92,7 @@ $('go').addEventListener('click', async () => {
   try {
     const file = $('file').files[0];
     songName = file.name.replace(/\.[^.]+$/, '');
-    status('Reading the song…');
+    status('Loading your song…', true);
     audio = await readSong(file);
     notes = []; music = null; lyrics = null;
     const title = $('title').value.trim();
@@ -94,12 +108,13 @@ $('go').addEventListener('click', async () => {
         notes.push(`Voice separation did not work (${err.message}), so the music cannot be kept.`);
       }
     }
+    status('Getting ready to listen…', true);
     const samples = await mono16k(music ? voiceOnly() : audio);
     await search;
     worker ||= new Worker('./worker.js', { type: 'module' });
     worker.onerror = () => fail('could not start speech recognition. Check your internet connection and try again.');
     worker.onmessage = ({ data }) => {
-      if (data.type === 'status') status(data.text);
+      if (data.type === 'status') status(data.text, true);
       else if (data.type === 'error') fail(data.text);
       else finish(data.passes);
     };
@@ -185,6 +200,8 @@ function draw() {
   }));
   $('clean').hidden = $('download').hidden = true;
   $('clean').pause();
+  stopMaking();
+  makeStatus('');
 }
 
 $('file').addEventListener('change', () => {
@@ -202,14 +219,35 @@ $('mark').addEventListener('click', () => {
   draw();
 });
 
+let maker;
+function stopMaking() {
+  maker?.terminate();
+  maker = null;
+  $('make').disabled = false;
+  $('make').textContent = 'Make clean version';
+}
+
 $('make').addEventListener('click', () => {
   const picked = [...words.filter(w => w.on), ...manual].map(w => [w.start, w.end]);
   const ranges = mergeRanges(picked, Number($('pad').value) / 1000, audio.duration);
-  const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
-  const out = censor(channels, audio.sampleRate, ranges, $('mode').value, music);
-  URL.revokeObjectURL(url);
-  url = URL.createObjectURL(new Blob(encodeMp3(out, audio.sampleRate), { type: 'audio/mpeg' }));
-  $('clean').src = url; $('clean').hidden = false;
-  $('download').href = url; $('download').download = `${songName} (clean).mp3`; $('download').hidden = false;
-  status(`Clean version ready: ${ranges.length} spot(s) censored. Listen to it before you share it.`);
+  const channels = Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, i) => audio.getChannelData(i));
+  $('clean').pause();
+  $('clean').hidden = $('download').hidden = true;
+  $('make').disabled = true;
+  $('make').textContent = 'Working…';
+  makeStatus('Making your clean song…', true);
+  const failed = text => { stopMaking(); makeStatus('Something went wrong: ' + text); };
+  maker = new Worker('./make.js', { type: 'module' });
+  maker.onerror = () => failed('could not start. Refresh the page and try again.');
+  maker.onmessage = ({ data }) => {
+    if (data.type === 'progress') return makeStatus(`Making your clean song: ${data.percent}%`, true);
+    if (data.type === 'error') return failed(data.text);
+    stopMaking();
+    URL.revokeObjectURL(url);
+    url = URL.createObjectURL(data.blob);
+    $('clean').src = url; $('clean').hidden = false;
+    $('download').href = url; $('download').download = `${songName} (clean).mp3`; $('download').hidden = false;
+    makeStatus(`Done! ${ranges.length} spot(s) censored. Listen to it before you share it.`);
+  };
+  maker.postMessage({ channels, music, sampleRate: audio.sampleRate, ranges, mode: $('mode').value });
 });
