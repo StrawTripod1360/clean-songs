@@ -1,0 +1,159 @@
+import { classify, parseList } from './words.js';
+import { censor, mergeRanges } from './censor.js';
+import { encodeMp3 } from './mp3.js';
+
+const $ = id => document.getElementById(id);
+let audio, words = [], manual = [], worker, url, songName;
+
+const store = {
+  get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+};
+for (const id of ['always', 'never']) {
+  $(id).value = store.get(id);
+  $(id).addEventListener('input', () => { store.set(id, $(id).value); reflag(); });
+}
+
+const fmt = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+const status = text => { $('status').textContent = text; };
+
+$('file').addEventListener('change', () => {
+  audio = null; words = []; manual = []; from = null;
+  $('mark').textContent = 'Start censoring here';
+  $('review').hidden = true;
+  $('go').disabled = !$('file').files.length;
+  status('');
+});
+
+async function readSong(file) {
+  const ctx = new AudioContext({ sampleRate: 44100 }); // a rate MP3 supports
+  try { return await ctx.decodeAudioData(await file.arrayBuffer()); }
+  finally { ctx.close(); }
+}
+
+async function mono16k(buffer) {
+  const ctx = new OfflineAudioContext(1, Math.ceil(buffer.duration * 16000), 16000);
+  const src = ctx.createBufferSource();
+  src.buffer = buffer; src.connect(ctx.destination); src.start();
+  return (await ctx.startRendering()).getChannelData(0);
+}
+
+function fail(text) {
+  status('Something went wrong: ' + text);
+  $('go').disabled = false; $('file').disabled = false;
+  worker?.terminate(); worker = null;
+}
+
+$('go').addEventListener('click', async () => {
+  $('go').disabled = true; $('file').disabled = true; $('review').hidden = true;
+  try {
+    const file = $('file').files[0];
+    songName = file.name.replace(/\.[^.]+$/, '');
+    status('Reading the song…');
+    audio = await readSong(file);
+    const samples = await mono16k(audio);
+    worker ||= new Worker('./worker.js', { type: 'module' });
+    worker.onerror = () => fail('could not start speech recognition. Check your internet connection and try again.');
+    worker.onmessage = ({ data }) => {
+      if (data.type === 'status') status(data.text);
+      else if (data.type === 'error') fail(data.text);
+      else finish(data.passes);
+    };
+    const lang = $('lang').value;
+    worker.postMessage({
+      audio: samples, model: $('model').value, compat: $('compat').checked,
+      languages: lang === 'both' ? ['english', 'spanish'] : [lang],
+    }, [samples.buffer]);
+  } catch (err) {
+    fail(err.name === 'EncodingError' ? 'this file type could not be read. Try MP3 or WAV.' : err.message);
+  }
+});
+
+function toWord(chunk) {
+  const [start, end] = chunk.timestamp;
+  return { text: chunk.text.trim(), start, end: end ?? Math.min(start + 0.5, audio.duration), on: false, level: null };
+}
+
+function finish(passes) {
+  words = passes[0].map(toWord);
+  // Mixed songs: add anything bad that only the second language pass caught.
+  for (const extra of (passes[1] || []).map(toWord)) {
+    if (!classify(extra.text)) continue;
+    const clash = words.filter(w => w.start < extra.end && extra.start < w.end);
+    if (!clash.some(w => classify(w.text))) words.push(extra);
+  }
+  words.sort((a, b) => a.start - b.start);
+  reflag();
+  $('file').disabled = false; $('go').disabled = false;
+  $('review').hidden = false;
+  status(words.length ? 'Done. Check the words below, then download.' : 'No words were recognized. You can still add times by hand.');
+}
+
+function reflag() {
+  const always = parseList($('always').value), never = parseList($('never').value);
+  for (const w of words) {
+    const level = classify(w.text, always, never);
+    if (level !== w.level) { w.level = level; w.on = level === 'bad'; }
+  }
+  draw();
+}
+
+function draw() {
+  $('transcript').replaceChildren(...words.map(w => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = w.text;
+    b.title = `${fmt(w.start)} – ${fmt(w.end)}`;
+    b.className = w.on ? 'cut' : w.level ? 'maybe' : '';
+    b.setAttribute('aria-pressed', w.on);
+    b.onclick = () => { w.on = !w.on; draw(); };
+    return b;
+  }));
+  const picked = [
+    ...words.filter(w => w.on || w.level).map(w => ({ ...w, label: w.text + (w.on ? '' : ' (not censored)') })),
+    ...manual.map((m, i) => ({ ...m, label: 'Added by hand', i })),
+  ].sort((a, b) => a.start - b.start);
+  $('flags').replaceChildren(...picked.map(p => {
+    const li = document.createElement('li');
+    const play = document.createElement('button');
+    play.type = 'button'; play.textContent = `▶ ${fmt(p.start)}`;
+    play.onclick = () => { $('original').currentTime = Math.max(0, p.start - 1); $('original').play(); };
+    li.append(play, ' ' + p.label);
+    if (p.i !== undefined) {
+      const del = document.createElement('button');
+      del.type = 'button'; del.textContent = 'Remove';
+      del.onclick = () => { manual.splice(p.i, 1); draw(); };
+      li.append(' ', del);
+    }
+    return li;
+  }));
+  $('clean').hidden = $('download').hidden = true;
+  $('clean').pause();
+}
+
+$('file').addEventListener('change', () => {
+  const file = $('file').files[0];
+  URL.revokeObjectURL($('original').src);
+  if (file) $('original').src = URL.createObjectURL(file);
+});
+
+let from = null;
+$('mark').addEventListener('click', () => {
+  const t = $('original').currentTime;
+  if (from === null) { from = t; $('mark').textContent = `Stop censoring here (started ${fmt(t)})`; return; }
+  if (t !== from) manual.push({ start: Math.min(from, t), end: Math.max(from, t) });
+  from = null; $('mark').textContent = 'Start censoring here';
+  draw();
+});
+
+$('make').addEventListener('click', () => {
+  const picked = [...words.filter(w => w.on), ...manual].map(w => [w.start, w.end]);
+  const ranges = mergeRanges(picked, Number($('pad').value) / 1000, audio.duration);
+  const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+  const out = censor(channels, audio.sampleRate, ranges, $('mode').value);
+  URL.revokeObjectURL(url);
+  url = URL.createObjectURL(new Blob(encodeMp3(out, audio.sampleRate), { type: 'audio/mpeg' }));
+  $('clean').src = url; $('clean').hidden = false;
+  $('download').href = url; $('download').download = `${songName} (clean).mp3`; $('download').hidden = false;
+  status(`Clean version ready: ${ranges.length} spot(s) censored. Listen to it before you share it.`);
+});

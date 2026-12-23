@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clean Songs · Canciones limpias</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<h1>Clean Songs</h1>
+<p>Remove cuss words from songs in English and Spanish. <span lang="es">Quita las groserías de las canciones.</span><br>
+Your song stays on your device.</p>
+
+<section>
+  <label>1. Pick a song (MP3, WAV, M4A) <input type="file" id="file" accept="audio/*"></label>
+  <label>Language
+    <select id="lang">
+      <option value="english">English</option>
+      <option value="spanish">Español</option>
+      <option value="both">Both / Spanglish (slower)</option>
+    </select></label>
+  <label>Accuracy
+    <select id="model">
+      <option value="onnx-community/whisper-small_timestamped">Better (bigger download)</option>
+      <option value="onnx-community/whisper-base_timestamped">Faster</option>
+    </select></label>
+  <label class="inline"><input type="checkbox" id="compat"> Compatibility mode (try this if the words look like nonsense)</label>
+  <button type="button" id="go" disabled>2. Find the words</button>
+</section>
+
+<details>
+  <summary>My word lists</summary>
+  <label>Always censor (separate with commas) <textarea id="always"></textarea></label>
+  <label>Never censor <textarea id="never"></textarea></label>
+</details>
+
+<p id="status" role="status"></p>
+<audio id="original" controls></audio>
+
+<section id="review" hidden>
+  <h2>3. Check the words</h2>
+  <p><span class="key cut">Red</span> gets censored. <span class="key maybe">Yellow</span> might be bad. Click any word to switch it.</p>
+  <div id="transcript"></div>
+  <h3>Flagged words</h3>
+  <ul id="flags"></ul>
+  <p>Missed one? Play the song above and mark it:</p>
+  <button type="button" id="mark">Start censoring here</button>
+  <h2>4. Make the clean version</h2>
+  <label>Replace with
+    <select id="mode">
+      <option value="mute">Silence</option>
+      <option value="bleep">Bleep</option>
+      <option value="vocals">Lower the vocals, keep some music (stereo songs)</option>
+    </select></label>
+  <label>Extra time around each word (milliseconds) <input type="number" id="pad" value="80" min="0" max="500" step="10"></label>
+  <button type="button" id="make">Make clean version</button>
+  <audio id="clean" controls hidden></audio>
+  <a id="download" hidden>Download clean song</a>
+</section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
