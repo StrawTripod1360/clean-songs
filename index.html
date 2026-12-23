@@ -10,10 +10,12 @@
 <main>
 <h1>Clean Songs</h1>
 <p>Remove cuss words from songs in English and Spanish. <span lang="es">Quita las groserías de las canciones.</span><br>
-Your song stays on your device.</p>
+Your song stays on your device. Only the artist and title are sent out, to look up lyrics.</p>
 
 <section>
   <label>1. Pick a song (MP3, WAV, M4A) <input type="file" id="file" accept="audio/*"></label>
+  <label>Artist <input type="text" id="artist"></label>
+  <label>Song title (used to look up the lyrics; leave empty to skip) <input type="text" id="title"></label>
   <label>Language
     <select id="lang">
       <option value="english">English</option>
@@ -25,6 +27,7 @@ Your song stays on your device.</p>
       <option value="onnx-community/whisper-small_timestamped">Better (bigger download)</option>
       <option value="onnx-community/whisper-base_timestamped">Faster</option>
     </select></label>
+  <label class="inline"><input type="checkbox" id="split" checked> Separate the voice from the music (keeps the music, slower)</label>
   <label class="inline"><input type="checkbox" id="compat"> Compatibility mode (try this if the words look like nonsense)</label>
   <button type="button" id="go" disabled>2. Find the words</button>
 </section>
@@ -44,14 +47,15 @@ Your song stays on your device.</p>
   <div id="transcript"></div>
   <h3>Flagged words</h3>
   <ul id="flags"></ul>
+  <p>A word with a <b>?</b> came from the lyrics but was not clearly heard, so check its timing.</p>
   <p>Missed one? Play the song above and mark it:</p>
   <button type="button" id="mark">Start censoring here</button>
   <h2>4. Make the clean version</h2>
   <label>Replace with
     <select id="mode">
+      <option value="music">Music only (removes the voice, keeps the music)</option>
       <option value="mute">Silence</option>
       <option value="bleep">Bleep</option>
-      <option value="vocals">Lower the vocals, keep some music (stereo songs)</option>
     </select></label>
   <label>Extra time around each word (milliseconds) <input type="number" id="pad" value="80" min="0" max="500" step="10"></label>
   <button type="button" id="make">Make clean version</button>

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { classify, parseList } from './words.js';
 import { censor, mergeRanges } from './censor.js';
 import { encodeMp3 } from './mp3.js';
+import { fft, separate, COMPENSATE } from './mdx.js';
+import { align, parseLrc, guessSong } from './lyrics.js';
 
 test('flags bad words in both languages', () => {
   for (const w of ['Fuck!', 'fuuuuck', "fuckin'", 'shit,', 'asss', 'f***', 'mierda', '¡Cabrón!', 'coño', 'puta', 'pendejos', 'chingada', 'PINCHE'])
@@ -27,7 +29,9 @@ test('censor only changes the chosen range', () => {
   const [left] = censor(ch, 1000, [[0.2, 0.4]], 'mute');
   assert.equal(left[100], 0.5); assert.equal(left[300], 0); assert.equal(left[500], 0.5);
   assert.equal(ch[0][300], 0.5);
-  assert.equal(censor(ch, 1000, [[0.2, 0.4]], 'vocals')[0][300], 0);
+  const music = [new Float32Array(1000).fill(0.1), new Float32Array(1000).fill(0.2)];
+  const kept = censor(ch, 1000, [[0.2, 0.4]], 'music', music);
+  assert.equal(kept[0][300], music[0][300]); assert.equal(kept[1][300], music[1][300]); assert.equal(kept[0][100], 0.5);
 });
 test('writes MP3 data for mono and stereo', () => {
   for (const n of [1, 2]) {
@@ -36,4 +40,36 @@ test('writes MP3 data for mono and stereo', () => {
     assert.equal(first[0], 0xff); // MP3 frame header
     assert.equal(first[1] & 0xe0, 0xe0);
   }
+});
+
+test('FFT matches the slow formula', () => {
+  const x = Float64Array.from({ length: 12 }, (_, i) => Math.sin(i * i));
+  const [re, im] = fft(x, new Float64Array(12));
+  for (let k = 0; k < 12; k++) {
+    let a = 0, b = 0;
+    x.forEach((v, i) => { a += v * Math.cos(-2 * Math.PI * i * k / 12); b += v * Math.sin(-2 * Math.PI * i * k / 12); });
+    assert.ok(Math.abs(a - re[k]) < 1e-9 && Math.abs(b - im[k]) < 1e-9);
+  }
+});
+test('splitting with a pass-through model rebuilds the song', async () => {
+  const tone = step => Float32Array.from({ length: 300000 }, (_, i) => 0.4 * Math.sin(i * step));
+  const mix = [tone(0.06), tone(0.11)];
+  const out = await separate(mix, async spec => spec);
+  for (const ch of [0, 1])
+    for (let i = 0; i < 300000 - 4000; i += 997)
+      assert.ok(Math.abs(out[ch][i] / COMPENSATE - mix[ch][i]) < 0.01, `${ch}:${i}`);
+});
+// Made-up lyrics, only for testing.
+test('lyrics fix misheard words and fill in missed ones', () => {
+  const lines = parseLrc('[00:01.00] the red fucking wagon\n[00:05.00] rolls down the hill');
+  const h = (text, start) => ({ text, start, end: start + 0.4 });
+  const heard = [h('the', 1), h('red', 1.5), h('ducking', 2), h('wagon', 2.5), h('rolls', 5), h('the', 6.2), h('hill', 6.8)];
+  const { words, matched } = align(lines, heard, 10);
+  assert.equal(words.map(w => w.text).join(' '), 'the red fucking wagon rolls down the hill');
+  assert.equal(words[2].start, 2);
+  assert.ok(words[5].guessed && words[5].start >= 5.4 && words[5].end <= 6.3);
+  assert.ok(matched > 0.7);
+});
+test('song name is guessed from the file name', () => {
+  assert.deepEqual(guessSong('03. Some Band - My Song (Official Video).mp3'), { artist: 'Some Band', title: 'My Song' });
 });

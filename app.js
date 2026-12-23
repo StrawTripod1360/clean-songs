@@ -1,9 +1,11 @@
 import { classify, parseList } from './words.js';
 import { censor, mergeRanges } from './censor.js';
 import { encodeMp3 } from './mp3.js';
+import { guessSong, findLyrics, align } from './lyrics.js';
 
 const $ = id => document.getElementById(id);
 let audio, words = [], manual = [], worker, url, songName;
+let music, lyrics, notes = [];
 
 const store = {
   get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
@@ -18,7 +20,9 @@ const fmt = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`
 const status = text => { $('status').textContent = text; };
 
 $('file').addEventListener('change', () => {
-  audio = null; words = []; manual = []; from = null;
+  audio = null; music = null; words = []; manual = []; from = null;
+  const guess = guessSong($('file').files[0]?.name || '');
+  $('artist').value = guess.artist; $('title').value = guess.title;
   $('mark').textContent = 'Start censoring here';
   $('review').hidden = true;
   $('go').disabled = !$('file').files.length;
@@ -44,6 +48,31 @@ function fail(text) {
   worker?.terminate(); worker = null;
 }
 
+// Returns the music without the voice, as [left, right].
+function splitMusic(channels) {
+  return new Promise((resolve, reject) => {
+    const splitter = new Worker('./separate.js', { type: 'module' });
+    const done = (fn, value) => { splitter.terminate(); fn(value); };
+    splitter.onerror = () => done(reject, new Error('could not start'));
+    splitter.onmessage = ({ data }) => {
+      if (data.type === 'status') status(data.text);
+      else if (data.type === 'error') done(reject, new Error(data.text));
+      else done(resolve, data.music);
+    };
+    splitter.postMessage({ mix: channels, compat: $('compat').checked });
+  });
+}
+
+// The voice on its own is what the song has minus the music.
+function voiceOnly() {
+  const voice = new AudioBuffer({ numberOfChannels: 2, length: audio.length, sampleRate: audio.sampleRate });
+  for (let c = 0; c < 2; c++) {
+    const mix = audio.getChannelData(Math.min(c, audio.numberOfChannels - 1));
+    voice.copyToChannel(mix.map((v, i) => v - music[c][i]), c);
+  }
+  return voice;
+}
+
 $('go').addEventListener('click', async () => {
   $('go').disabled = true; $('file').disabled = true; $('review').hidden = true;
   try {
@@ -51,7 +80,22 @@ $('go').addEventListener('click', async () => {
     songName = file.name.replace(/\.[^.]+$/, '');
     status('Reading the song…');
     audio = await readSong(file);
-    const samples = await mono16k(audio);
+    notes = []; music = null; lyrics = null;
+    const title = $('title').value.trim();
+    const search = title
+      ? findLyrics($('artist').value.trim(), title, audio.duration).then(
+          found => { lyrics = found; if (!found) notes.push('No lyrics found for that artist and title.'); },
+          () => notes.push('The lyrics search could not be reached.'))
+      : null;
+    if ($('split').checked) {
+      try {
+        music = await splitMusic([0, 1].map(c => audio.getChannelData(Math.min(c, audio.numberOfChannels - 1))));
+      } catch (err) {
+        notes.push(`Voice separation did not work (${err.message}), so the music cannot be kept.`);
+      }
+    }
+    const samples = await mono16k(music ? voiceOnly() : audio);
+    await search;
     worker ||= new Worker('./worker.js', { type: 'module' });
     worker.onerror = () => fail('could not start speech recognition. Check your internet connection and try again.');
     worker.onmessage = ({ data }) => {
@@ -83,10 +127,22 @@ function finish(passes) {
     if (!clash.some(w => classify(w.text))) words.push(extra);
   }
   words.sort((a, b) => a.start - b.start);
+  if (lyrics) {
+    const result = align(lyrics.lines, words, audio.duration);
+    if (result.matched < 0.25) {
+      notes.push(`Lyrics for "${lyrics.label}" did not match this song, so they were not used.`);
+    } else {
+      words = result.words.map(w => ({ ...w, on: false, level: null }));
+      notes.push(`Using lyrics for "${lyrics.label}" (${Math.round(result.matched * 100)}% of the words matched).`);
+    }
+  }
   reflag();
+  const keep = $('mode').querySelector('[value=music]');
+  keep.disabled = !music;
+  $('mode').value = music ? 'music' : 'mute';
   $('file').disabled = false; $('go').disabled = false;
   $('review').hidden = false;
-  status(words.length ? 'Done. Check the words below, then download.' : 'No words were recognized. You can still add times by hand.');
+  status([words.length ? 'Done. Check the words below, then download.' : 'No words were recognized. You can still add times by hand.', ...notes].join(' '));
 }
 
 function reflag() {
@@ -102,7 +158,7 @@ function draw() {
   $('transcript').replaceChildren(...words.map(w => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = w.text;
+    b.textContent = w.text + (w.guessed ? ' ?' : '');
     b.title = `${fmt(w.start)} – ${fmt(w.end)}`;
     b.className = w.on ? 'cut' : w.level ? 'maybe' : '';
     b.setAttribute('aria-pressed', w.on);
@@ -150,7 +206,7 @@ $('make').addEventListener('click', () => {
   const picked = [...words.filter(w => w.on), ...manual].map(w => [w.start, w.end]);
   const ranges = mergeRanges(picked, Number($('pad').value) / 1000, audio.duration);
   const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
-  const out = censor(channels, audio.sampleRate, ranges, $('mode').value);
+  const out = censor(channels, audio.sampleRate, ranges, $('mode').value, music);
   URL.revokeObjectURL(url);
   url = URL.createObjectURL(new Blob(encodeMp3(out, audio.sampleRate), { type: 'audio/mpeg' }));
   $('clean').src = url; $('clean').hidden = false;

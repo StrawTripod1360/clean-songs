@@ -15,8 +15,8 @@ export function mergeRanges(ranges, pad, duration) {
 }
 
 // channels: array of Float32Array. Returns new arrays; the input is not changed.
-// mode: 'mute' | 'bleep' | 'vocals' (cancels centre-panned sound, stereo only)
-export function censor(channels, sampleRate, ranges, mode) {
+// mode: 'music' (play the music without the voice) | 'mute' | 'bleep'
+export function censor(channels, sampleRate, ranges, mode, music) {
   const out = channels.map(c => c.slice());
   const fade = Math.round(sampleRate * 0.01);
   for (const [s, e] of ranges) {
@@ -24,11 +24,11 @@ export function censor(channels, sampleRate, ranges, mode) {
     const b = Math.min(channels[0].length, Math.ceil(e * sampleRate));
     for (let i = a; i < b; i++) {
       const mix = Math.min(1, (i - a) / fade, (b - i) / fade); // short fade, no clicks
-      let side = 0, tone = 0;
-      if (mode === 'vocals' && channels.length > 1) side = (channels[0][i] - channels[1][i]) / 2;
+      let tone = 0;
       if (mode === 'bleep') tone = 0.2 * Math.sin(2 * Math.PI * 1000 * i / sampleRate);
       out.forEach((c, n) => {
-        const repl = tone + (n === 1 ? -side : side);
+        let repl = tone;
+        if (mode === 'music') repl = channels.length === 1 ? (music[0][i] + music[1][i]) / 2 : (music[n]?.[i] ?? 0);
         c[i] = channels[n][i] * (1 - mix) + repl * mix;
       });
     }

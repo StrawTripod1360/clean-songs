@@ -12,6 +12,7 @@ audio { width: 100%; margin: .5rem 0; }
 #transcript button { padding: .1rem .4rem; }
 .cut { background: #b3261e !important; color: #fff; text-decoration: line-through; }
 .maybe { background: #ffd54f !important; color: #000; }
+#go { font-weight: 600; font-size: 1.15rem; margin: .5rem 0; }
 .key { padding: 0 .4rem; }
 li { margin: .25rem 0; }
 #download { display: inline-block; margin: .5rem 0; font-weight: 600; }
