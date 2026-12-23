@@ -5,6 +5,7 @@ import { censor, mergeRanges } from './censor.js';
 import { encodeMp3 } from './mp3.js';
 import { fft, separate, COMPENSATE } from './mdx.js';
 import { align, parseLrc, guessSong } from './lyrics.js';
+import { envelope, snap, spread } from './timing.js';
 
 test('flags bad words in both languages', () => {
   for (const w of ['Fuck!', 'fuuuuck', "fuckin'", 'shit,', 'asss', 'f***', 'mierda', '¡Cabrón!', 'coño', 'puta', 'pendejos', 'chingada', 'PINCHE'])
@@ -72,4 +73,32 @@ test('lyrics fix misheard words and fill in missed ones', () => {
 });
 test('song name is guessed from the file name', () => {
   assert.deepEqual(guessSong('03. Some Band - My Song (Official Video).mp3'), { artist: 'Some Band', title: 'My Song' });
+});
+
+const said = (text, start) => ({ text, start, end: start + 0.4 });
+test('a late copy of the song is shifted to match the lyric times', () => {
+  const lines = parseLrc('[00:01.00] blue kite flies\n[00:05.00] green frog jumps');
+  const heard = [said('blue', 5), said('kite', 5.5), said('flies', 6), said('green', 9), said('frog', 9.5), said('jumps', 10)];
+  const { words, shift } = align(lines, heard, 14);
+  assert.equal(shift, 4);
+  assert.ok(words.every(w => !w.guessed));
+});
+test('a heard bad word survives even when the lyrics say something else', () => {
+  const lines = parseLrc('[00:01.00] the big shirt here');
+  const { words } = align(lines, [said('the', 1), said('big', 1.5), said('shit', 2), said('here', 2.5)], 5);
+  assert.ok(words.some(w => w.text === 'shit' && w.start === 2));
+});
+test('an extra unrelated word does not steal the timing', () => {
+  const lines = parseLrc('[00:01.00] red damn wagon');
+  const { words } = align(lines, [said('red', 1), said('um', 1.5), said('okay', 2), said('wagon', 3)], 6);
+  assert.ok(words[1].guessed && words[1].start >= 1.4 && words[1].end <= 3.01);
+});
+test('cuts follow the voice', () => {
+  const tone = new Float32Array(3000);
+  tone.fill(0.5, 1000, 1700); // singing from 1.0 s to 1.7 s
+  const env = envelope(tone, tone, 1000);
+  const [a, b] = snap(1.1, 1.4, env);
+  assert.ok(Math.abs(a - 1) < 0.02 && Math.abs(b - 1.7) < 0.02);
+  const [[from, to]] = spread(1, 0, 3, env);
+  assert.ok(Math.abs(from - 1) < 0.02 && Math.abs(to - 1.7) < 0.02);
 });

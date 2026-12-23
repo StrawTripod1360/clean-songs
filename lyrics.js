@@ -1,5 +1,6 @@
 // Looks up lyrics on lrclib.net and lines them up with the words that were heard.
 import { normalize, classify } from './words.js';
+import { spread } from './timing.js';
 
 export function guessSong(filename) {
   const name = filename.replace(/\.[^.]+$/, '').replace(/_/g, ' ')
@@ -38,6 +39,28 @@ export function parseLrc(text) {
   return lines.filter(l => l.text);
 }
 
+// Lyric timestamps can be a few seconds off from the user's copy of the song.
+// Find the shift that most line openings agree on.
+export function findOffset(lines, heard) {
+  const shifts = [];
+  for (const line of lines) {
+    if (line.start === undefined) continue;
+    const [a, b] = line.text.split(/\s+/).map(normalize).filter(Boolean);
+    heard.forEach((h, j) => {
+      const d = h.start - line.start;
+      if (Math.abs(d) <= 20 && normalize(h.text) === a && (!b || normalize(heard[j + 1]?.text || '') === b)) shifts.push(d);
+    });
+  }
+  let best = [];
+  for (const d of shifts) {
+    const near = shifts.filter(x => Math.abs(x - d) <= 0.6);
+    if (near.length > best.length || (near.length === best.length && Math.abs(d) < Math.abs(best[0]))) best = near;
+  }
+  if (best.length < 2) return 0;
+  best.sort((x, y) => x - y);
+  return best[Math.floor(best.length / 2)];
+}
+
 const parsePlain = text => text.split('\n').filter(t => t.trim()).map(t => ({ text: t.trim() }));
 
 function similarity(a, b) {
@@ -56,7 +79,9 @@ function similarity(a, b) {
 }
 
 // heard: [{text, start, end}]. Returns { words, matched } where matched is the share of lyrics that were heard.
-export function align(lines, heard, duration) {
+export function align(input, heard, duration, { env, isBad = classify } = {}) {
+  const shift = findOffset(input, heard);
+  const lines = input.map(l => l.start === undefined ? l : { ...l, start: l.start + shift, end: l.end + shift });
   const lyric = lines.flatMap(line => line.text.replace(/\[[^\]]*\]/g, '').replace(/[()"]/g, ' ')
     .split(/\s+/).filter(t => normalize(t)).map(text => ({ text, line })));
   const n = lyric.length, m = heard.length;
@@ -83,41 +108,51 @@ export function align(lines, heard, duration) {
     }
   }
   const pair = new Array(n).fill(-1);
-  const used = new Set();
   for (let i = n, j = m; i || j;) {
-    if (move[i][j] === 1) { pair[--i] = --j; used.add(j); }
+    if (move[i][j] === 1) pair[--i] = --j;
     else if (move[i][j] === 2) i--;
     else j--;
   }
 
-  let exact = 0;
-  const words = lyric.map((w, i) => {
-    const h = heard[pair[i]];
-    if (h && similarity(normalize(w.text), said[pair[i]]) >= 0.5) exact++;
-    return { text: w.text, start: h?.start, end: h?.end, guessed: !h };
-  });
+  // Only words that sound alike are trusted as fixed points.
+  const alike = i => pair[i] >= 0 && similarity(normalize(lyric[i].text), said[pair[i]]) >= 0.5;
+  const words = lyric.map((w, i) => alike(i)
+    ? { text: w.text, start: heard[pair[i]].start, end: heard[pair[i]].end, guessed: false }
+    : { text: w.text, guessed: true });
+  const exact = words.filter(w => !w.guessed).length;
 
-  // Estimate times for lyric words that were not heard.
+  // Fill the stretches between fixed points.
+  let used = -1; // last heard word that has been accounted for
   for (let i = 0; i < n;) {
-    if (!words[i].guessed) { i++; continue; }
-    const { line } = lyric[i];
-    let j = i;
-    while (j < n && words[j].guessed && lyric[j].line === line) j++;
-    let from = words[i - 1]?.end ?? 0, to = words[j]?.start ?? duration;
-    if (line.start !== undefined) { from = Math.max(from, line.start); to = Math.min(to, line.end); }
-    const slot = Math.min(Math.max(to - from, 0) / (j - i), 1.5);
-    for (let k = i; k < j; k++) {
-      words[k].start = from + (k - i) * slot;
-      words[k].end = words[k].start + Math.max(slot, 0.3);
+    if (alike(i)) { used = pair[i]; i++; continue; }
+    let next = i;
+    while (next < n && !alike(next)) next++;
+    const until = next < n ? pair[next] : m;
+    const between = heard.slice(used + 1, until);
+    if (between.length === next - i) {
+      // Same number of words, just misheard: take their times one for one.
+      between.forEach((h, k) => Object.assign(words[i + k], { start: h.start, end: h.end, guessed: false }));
+    } else {
+      for (let k = i; k < next;) {
+        const { line } = lyric[k];
+        let stop = k;
+        while (stop < next && lyric[stop].line === line) stop++;
+        let from = heard[used]?.end ?? 0, to = heard[until]?.start ?? duration;
+        if (line.start !== undefined) { from = Math.max(from, line.start); to = Math.min(to, line.end); }
+        to = Math.min(Math.max(to, from), from + (stop - k) * 1.5);
+        spread(stop - k, from, to, env).forEach(([start, end], x) => Object.assign(words[k + x], { start, end }));
+        k = stop;
+      }
     }
-    i = j;
+    i = next;
   }
 
-  // Keep bad words that were heard but are not in the lyrics (ad-libs, other versions).
-  heard.forEach((h, j) => {
-    if (used.has(j) || !classify(h.text)) return;
-    if (!words.some(w => classify(w.text) && w.start < h.end && h.start < w.end)) words.push({ text: h.text, start: h.start, end: h.end });
-  });
+  // A bad word that was heard is never dropped, even if the lyrics disagree.
+  for (const h of heard.filter(h => isBad(h.text))) {
+    const same = words.find(w => isBad(w.text) && w.start < h.end && h.start < w.end);
+    if (same) { same.start = Math.min(same.start, h.start); same.end = Math.max(same.end, h.end); }
+    else words.push({ text: h.text, start: h.start, end: h.end });
+  }
   words.sort((a, b) => a.start - b.start);
-  return { words, matched: n ? exact / n : 0 };
+  return { words, matched: n ? exact / n : 0, shift };
 }

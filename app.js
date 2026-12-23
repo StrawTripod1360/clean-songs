@@ -1,10 +1,11 @@
 import { classify, parseList } from './words.js';
 import { mergeRanges } from './censor.js';
 import { guessSong, findLyrics, align } from './lyrics.js';
+import { envelope, snap } from './timing.js';
 
 const $ = id => document.getElementById(id);
 let audio, words = [], manual = [], worker, url, songName;
-let music, lyrics, notes = [];
+let music, lyrics, env, notes = [];
 
 const store = {
   get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
@@ -34,7 +35,7 @@ const makeStatus = (text, busy = false) => {
 
 $('file').addEventListener('change', () => {
   stopMaking(); makeStatus('');
-  audio = null; music = null; words = []; manual = []; from = null;
+  audio = null; music = null; env = null; words = []; manual = []; from = null;
   const guess = guessSong($('file').files[0]?.name || '');
   $('artist').value = guess.artist; $('title').value = guess.title;
   $('mark').textContent = 'Start censoring here';
@@ -94,7 +95,7 @@ $('go').addEventListener('click', async () => {
     songName = file.name.replace(/\.[^.]+$/, '');
     status('Loading your song…', true);
     audio = await readSong(file);
-    notes = []; music = null; lyrics = null;
+    notes = []; music = null; lyrics = null; env = null;
     const title = $('title').value.trim();
     const search = title
       ? findLyrics($('artist').value.trim(), title, audio.duration).then(
@@ -109,7 +110,9 @@ $('go').addEventListener('click', async () => {
       }
     }
     status('Getting ready to listen…', true);
-    const samples = await mono16k(music ? voiceOnly() : audio);
+    const voice = music ? voiceOnly() : null;
+    if (voice) env = envelope(voice.getChannelData(0), voice.getChannelData(1), voice.sampleRate);
+    const samples = await mono16k(voice || audio);
     await search;
     worker ||= new Worker('./worker.js', { type: 'module' });
     worker.onerror = () => fail('could not start speech recognition. Check your internet connection and try again.');
@@ -133,6 +136,10 @@ function toWord(chunk) {
   return { text: chunk.text.trim(), start, end: end ?? Math.min(start + 0.5, audio.duration), on: false, level: null };
 }
 
+function isBad(text) {
+  return classify(text, parseList($('always').value), parseList($('never').value)) === 'bad';
+}
+
 function finish(passes) {
   words = passes[0].map(toWord);
   // Mixed songs: add anything bad that only the second language pass caught.
@@ -143,7 +150,7 @@ function finish(passes) {
   }
   words.sort((a, b) => a.start - b.start);
   if (lyrics) {
-    const result = align(lyrics.lines, words, audio.duration);
+    const result = align(lyrics.lines, words, audio.duration, { env, isBad });
     if (result.matched < 0.25) {
       notes.push(`Lyrics for "${lyrics.label}" did not match this song, so they were not used.`);
     } else {
@@ -228,7 +235,11 @@ function stopMaking() {
 }
 
 $('make').addEventListener('click', () => {
-  const picked = [...words.filter(w => w.on), ...manual].map(w => [w.start, w.end]);
+  // Detected words are widened to where the voice pauses; spots marked by hand stay as marked.
+  const picked = [
+    ...words.filter(w => w.on).map(w => env ? snap(w.start, w.end, env) : [w.start, w.end]),
+    ...manual.map(w => [w.start, w.end]),
+  ];
   const ranges = mergeRanges(picked, Number($('pad').value) / 1000, audio.duration);
   const channels = Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, i) => audio.getChannelData(i));
   $('clean').pause();
