@@ -5,13 +5,7 @@ and saves a clean MP3 file. It can remove just the voice on those words and keep
 music, and it checks the words against lyrics from lrclib.net. It runs on GitHub Pages;
 the audio is processed in your browser and is never uploaded.
 
-## Put it online (one time)
-
-1. On github.com, create a new **public** repository, for example `clean-songs`.
-2. Choose **uploading an existing file**, drag in all the files from this folder, and click **Commit changes**.
-3. Go to **Settings → Pages**. Under "Build and deployment" pick **Deploy from a branch**,
-   choose **main** and **/ (root)**, then **Save**.
-4. After a minute or two your app is at `https://YOUR-USERNAME.github.io/clean-songs/`.
+ `https://StrawTripod1360.github.io/clean-songs/`.
 
 ## Use it
 
