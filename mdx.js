@@ -3,80 +3,116 @@
 export const N_FFT = 6144, HOP = 1024, BINS = 3072, FRAMES = 256, COMPENSATE = 1.022;
 const CHUNK = HOP * (FRAMES - 1), TRIM = N_FFT / 2, STEP = CHUNK - 2 * TRIM;
 
-// Complex FFT for sizes made of 2s and 3s (6144 = 3 x 2048). Returns new arrays.
-export function fft(re, im) {
-  const n = re.length;
-  if (n === 1) return [Float64Array.from(re), Float64Array.from(im)];
-  const p = n % 2 === 0 ? 2 : 3, m = n / p;
-  const parts = [];
-  for (let r = 0; r < p; r++) {
-    const a = new Float64Array(m), b = new Float64Array(m);
-    for (let i = 0; i < m; i++) { a[i] = re[i * p + r]; b[i] = im[i * p + r]; }
-    parts.push(fft(a, b));
+// In-place complex FFT for sizes 2^k or 3 x 2^k (6144 = 3 x 2048). Built once, then reused.
+export function makeFft(n) {
+  const thirds = n % 3 === 0, m = thirds ? n / 3 : n;
+  const order = new Uint32Array(m); // bit-reversed positions
+  for (let i = 1, j = 0; i < m; i++) {
+    let bit = m >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    order[i] = j ^= bit;
   }
-  const { cos, sin } = twiddles(n);
-  const outRe = new Float64Array(n), outIm = new Float64Array(n);
-  for (let k = 0; k < n; k++) {
-    let x = 0, y = 0;
-    for (let r = 0; r < p; r++) {
-      const t = (r * k) % n, a = parts[r][0][k % m], b = parts[r][1][k % m];
-      x += a * cos[t] - b * sin[t];
-      y += a * sin[t] + b * cos[t];
-    }
-    outRe[k] = x; outIm[k] = y;
-  }
-  return [outRe, outIm];
-}
+  const table = size => [
+    Float64Array.from({ length: size }, (_, k) => Math.cos(-2 * Math.PI * k / size)),
+    Float64Array.from({ length: size }, (_, k) => Math.sin(-2 * Math.PI * k / size)),
+  ];
+  const [cm, sm] = table(m), [cn, sn] = table(n);
+  const work = thirds ? [0, 1, 2].map(() => [new Float64Array(m), new Float64Array(m)]) : null;
 
-const cache = new Map();
-function twiddles(n) {
-  if (!cache.has(n)) {
-    cache.set(n, {
-      cos: Float64Array.from({ length: n }, (_, i) => Math.cos(-2 * Math.PI * i / n)),
-      sin: Float64Array.from({ length: n }, (_, i) => Math.sin(-2 * Math.PI * i / n)),
-    });
+  function radix2(re, im) {
+    for (let i = 0; i < m; i++) {
+      const j = order[i];
+      if (j > i) {
+        const a = re[i], b = im[i];
+        re[i] = re[j]; im[i] = im[j]; re[j] = a; im[j] = b;
+      }
+    }
+    for (let half = 1; half < m; half *= 2) {
+      const step = m / (2 * half);
+      for (let k = 0; k < half; k++) {
+        const c = cm[k * step], s = sm[k * step];
+        for (let i = k; i < m; i += 2 * half) {
+          const j = i + half;
+          const x = re[j] * c - im[j] * s, y = re[j] * s + im[j] * c;
+          re[j] = re[i] - x; im[j] = im[i] - y;
+          re[i] += x; im[i] += y;
+        }
+      }
+    }
   }
-  return cache.get(n);
+
+  return (re, im) => {
+    if (!thirds) return radix2(re, im);
+    for (let r = 0; r < 3; r++) {
+      const [a, b] = work[r];
+      for (let i = 0; i < m; i++) { a[i] = re[3 * i + r]; b[i] = im[3 * i + r]; }
+      radix2(a, b);
+    }
+    const [[a0, b0], [a1, b1], [a2, b2]] = work;
+    for (let k = 0; k < n; k++) {
+      const j = k % m, t = (2 * k) % n;
+      re[k] = a0[j] + a1[j] * cn[k] - b1[j] * sn[k] + a2[j] * cn[t] - b2[j] * sn[t];
+      im[k] = b0[j] + a1[j] * sn[k] + b1[j] * cn[k] + a2[j] * sn[t] + b2[j] * cn[t];
+    }
+  };
 }
 
 const WINDOW = Float64Array.from({ length: N_FFT }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N_FFT));
+const NORM = new Float64Array(CHUNK + N_FFT); // how much window overlaps at each sample
+for (let f = 0; f < FRAMES; f++) for (let i = 0; i < N_FFT; i++) NORM[f * HOP + i] += WINDOW[i] ** 2;
+const fft = makeFft(N_FFT);
+const re = new Float64Array(N_FFT), im = new Float64Array(N_FFT);
+
+function reflectPad(x) { // mirror the edges, like torch.stft(center=True)
+  const n = x.length, out = new Float64Array(n + N_FFT);
+  out.set(x, TRIM);
+  for (let i = 1; i <= TRIM; i++) { out[TRIM - i] = x[i]; out[TRIM + n - 1 + i] = x[n - 1 - i]; }
+  return out;
+}
 
 // [left, right] chunk -> model input of shape [4, BINS, FRAMES] (L real, L imag, R real, R imag)
-export function stft(chunk) {
+export function stft([left, right]) {
   const out = new Float32Array(4 * BINS * FRAMES);
-  chunk.forEach((x, ch) => {
-    const n = x.length;
-    const at = i => x[i < 0 ? -i : i >= n ? 2 * n - 2 - i : i]; // reflect at the edges
-    for (let f = 0; f < FRAMES; f++) {
-      const re = new Float64Array(N_FFT);
-      for (let i = 0; i < N_FFT; i++) re[i] = at(f * HOP - TRIM + i) * WINDOW[i];
-      const [a, b] = fft(re, new Float64Array(N_FFT));
-      for (let k = 3; k < BINS; k++) {
-        out[(ch * 2 * BINS + k) * FRAMES + f] = a[k];
-        out[((ch * 2 + 1) * BINS + k) * FRAMES + f] = b[k];
-      }
+  const l = reflectPad(left), r = reflectPad(right);
+  for (let f = 0; f < FRAMES; f++) {
+    // One complex transform carries both channels: left as real, right as imaginary.
+    for (let i = 0; i < N_FFT; i++) { re[i] = l[f * HOP + i] * WINDOW[i]; im[i] = r[f * HOP + i] * WINDOW[i]; }
+    fft(re, im);
+    for (let k = 3; k < BINS; k++) {
+      const j = N_FFT - k, at = k * FRAMES + f, plane = BINS * FRAMES;
+      out[at] = (re[k] + re[j]) / 2;
+      out[plane + at] = (im[k] - im[j]) / 2;
+      out[2 * plane + at] = (im[k] + im[j]) / 2;
+      out[3 * plane + at] = (re[j] - re[k]) / 2;
     }
-  });
+  }
   return out;
 }
 
 export function istft(spec) {
-  return [0, 1].map(ch => {
-    const sum = new Float64Array(CHUNK + N_FFT), norm = new Float64Array(CHUNK + N_FFT);
-    for (let f = 0; f < FRAMES; f++) {
-      const re = new Float64Array(N_FFT), im = new Float64Array(N_FFT);
-      for (let k = 0; k < BINS; k++) {
-        re[k] = spec[(ch * 2 * BINS + k) * FRAMES + f];
-        im[k] = -spec[((ch * 2 + 1) * BINS + k) * FRAMES + f]; // conjugate = inverse transform
-        if (k > 0) { re[N_FFT - k] = re[k]; im[N_FFT - k] = -im[k]; }
-      }
-      const [a] = fft(re, im);
-      for (let i = 0; i < N_FFT; i++) {
-        sum[f * HOP + i] += a[i] / N_FFT * WINDOW[i];
-        norm[f * HOP + i] += WINDOW[i] * WINDOW[i];
-      }
+  const left = new Float64Array(CHUNK + N_FFT), right = new Float64Array(CHUNK + N_FFT);
+  const plane = BINS * FRAMES;
+  for (let f = 0; f < FRAMES; f++) {
+    // Pack both channels into one conjugated spectrum, so a forward FFT inverts it.
+    re.fill(0); im.fill(0);
+    re[0] = spec[f]; im[0] = -spec[2 * plane + f];
+    for (let k = 1; k < BINS; k++) {
+      const at = k * FRAMES + f, j = N_FFT - k;
+      const a = spec[at], b = spec[plane + at], c = spec[2 * plane + at], d = spec[3 * plane + at];
+      re[k] = a - d; im[k] = -(b + c);
+      re[j] = a + d; im[j] = b - c;
     }
-    return Float32Array.from({ length: CHUNK }, (_, i) => sum[i + TRIM] / (norm[i + TRIM] || 1));
+    fft(re, im);
+    for (let i = 0; i < N_FFT; i++) {
+      const w = WINDOW[i] / N_FFT;
+      left[f * HOP + i] += re[i] * w;
+      right[f * HOP + i] -= im[i] * w;
+    }
+  }
+  return [left, right].map(sum => {
+    const out = new Float32Array(CHUNK);
+    for (let i = 0; i < CHUNK; i++) out[i] = sum[i + TRIM] / (NORM[i + TRIM] || 1);
+    return out;
   });
 }
 
